@@ -1,0 +1,24 @@
+[project]
+name = "invoice-checker"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Prashant", email = "55926320+nuprashant@users.noreply.github.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "reportlab>=5.2.0",
+]
+
+[project.scripts]
+invoice-checker = "invoice_checker:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
