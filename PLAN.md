@@ -6,7 +6,19 @@
 2. **Nothing is exported unless a person approved it.** Only the review page can record an approval. There is no auto-approve and no export override.
 3. **A repeated invoice number is flagged even if the vendor is different.** Every invoice sharing the number is flagged, not just the later one.
 
-## Overview
+## Version 1
+
+Version 1 is three steps, run from the repo root:
+
+1. `uv run extract.py` reads the PDFs into `extracted.json`.
+2. `uv run streamlit run app.py` opens the review page, which runs the checks itself.
+3. The person ticks invoices on the page and downloads the approved ones as a CSV.
+
+**It doesn't save decisions between visits.** Ticks and notes are lost when the page is closed or reloaded, and cleared if the invoice data changes. The downloaded CSV is the only record, so nothing stops an invoice being downloaded again on a later visit.
+
+The database, the statuses, the `invoice-checker` commands, and separate review and export steps are for a later version. Where the rest of this plan describes them, it is describing that later version.
+
+## Overview (later version)
 
 ```
 invoices/*.pdf ─────┐
@@ -21,7 +33,7 @@ purchase_orders.csv ┴> intake > extract > check > review (person) > export > e
 | `invoice-checker review` | opens the review page |
 | `invoice-checker export` | export |
 
-**Built so far:** extract and check, as standalone scripts in the repo root (`uv run extract.py`, then `uv run checks.py`). Extract reads `invoices/*.pdf` directly and saves to `extracted.json`, not the database. Check loads that file and prints the flags; it doesn't save them or use a database yet. So the `new`, `extracted` and `failed` statuses, skipping unchanged files, and retrying from review (described below) don't apply to `extract.py`: every run reads every invoice again. Settle how those should work with `extracted.json` before building intake and review.
+**Built so far:** extract, check and the version 1 review page, all in the repo root (`extract.py`, `checks.py`, `app.py`). Extract reads `invoices/*.pdf` directly and saves to `extracted.json`, not the database. Check runs inside the page, or alone with `uv run checks.py`, which prints the flags; neither saves them or uses a database yet. So the `new`, `extracted` and `failed` statuses, skipping unchanged files, and retrying from review (described below) don't apply to `extract.py`: every run reads every invoice again. Settle how those should work with `extracted.json` before building intake and the database.
 
 All other code goes in `src/invoice_checker/`. Besides the step files below:
 
@@ -98,7 +110,20 @@ Vendor and PO number are compared ignoring case and extra spaces. Any field may 
 - **On failure:** if a rule crashes or lacks the data it needs, it adds the flag "could not check". It never counts as a pass. So an unknown PO also gives "could not check" for PO vendor and PO amount, and a missing invoice number gives it for the duplicate rule. An entry with no invoice gets its `needs_review` reason as its flag. Other rules and invoices continue.
 - **If flags change after approval** (say a duplicate arrives later), an unexported approval is cancelled and the invoice returns to `needs_review`. If already exported, it stays exported and the new invoice's flag names it.
 
-### 4. Review: `review.py`
+### 4. Review
+
+#### Version 1: `app.py` (built)
+
+- **Input:** `extracted.json` and `purchase_orders.csv`. The page runs the checks itself. If a file is missing or unusable, it says so in plain English.
+- **Page:** a Streamlit table with one row per invoice, flagged ones first with a warning icon. Only Approve and Note can be edited. It shows how many invoices there are, how many are flagged and how many are approved.
+  - Every row starts unticked. "Tick all clean rows" never ticks a flagged one.
+  - Approving a flagged invoice requires a note. Until it has one, the page names the row and the download is disabled.
+  - An invoice that couldn't be read can't be approved. Ticking it also disables the download until it is unticked.
+  - The PDF isn't shown. The page reminds the reviewer to compare each invoice with its PDF.
+- **Output:** "Download approved CSV", with the ticked rows only: file, vendor, invoice number, date, total, PO number, flags, note. Totals are written exactly as extracted. Text that a spreadsheet would run as a formula is made harmless. It is disabled when nothing is ticked.
+- **Not in version 1:** saved decisions, rejecting or retrying, and the reviewer's name.
+
+#### Later version: `review.py`
 
 - **Input:** `needs_review` and `failed` invoices.
 - **Output:** a decision: approved or rejected, by whom, when, an optional note, and the exact version of the data they saw.
@@ -107,14 +132,16 @@ Vendor and PO number are compared ignoring case and extra spaces. Any field may 
   - The reviewer types their name, and a decision without one is refused. The name is recorded, not verified.
   - Approving a flagged invoice requires a note.
   - A `failed` invoice can be retried or rejected, not approved.
-  - Fields can't be edited in version 1: a misread invoice is retried or rejected.
+  - Fields can't be edited: a misread invoice is retried or rejected.
 - **On failure:**
   - Decision can't be saved: show an error; the invoice stays undecided.
   - Data changed since the page opened: refuse the decision and reload.
   - Request not from our own page: refuse it (form token), so another website can't trigger an approval.
   - One invoice can't be displayed: show the error on that one; the rest still work.
 
-### 5. Export: `export.py`
+### 5. Export: `export.py` (later version)
+
+In version 1, the download button on the review page does this job.
 
 - **Input:** `approved` invoices not yet exported. It rechecks that each approval matches the current data.
 - **Output:** a new `exports/approved_<date-time>.csv`, one row per invoice: vendor, invoice number, date, total, PO number, line items (as JSON), approved by, approved at, note, source file. Those invoices become `exported`, so a later export doesn't repeat them.
@@ -147,12 +174,16 @@ Every command ends with counts and the name and reason for each failure.
 
 ## Build order
 
+Version 1 is built: `extract.py`, `checks.py`, `app.py`. For the later version:
+
 1. Add `anthropic`, `pydantic`, `python-dotenv` and `flask`, confirming they install on Python 3.15. Then `models.py`, `store.py`.
 2. `intake.py`; `checks.py` (built, with tests that need no API).
 3. `extract.py` (built, with offline tests using a fake client), then one real run on the 10 samples.
 4. `review.py`, then `export.py`.
 
-**Tests that must pass:**
+**Tests that must pass for version 1:** `uv run pytest -q`, which needs no API.
+
+**Tests that must pass for the later version:**
 - The sample results match the table above.
 - With a corrupt PDF added, the other 10 still reach review.
 - Export with no approvals creates no file.

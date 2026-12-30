@@ -9,10 +9,12 @@ authors = [
 requires-python = ">=3.15"
 dependencies = [
     "anthropic>=2.25.0",
+    "pandas>=3.1.2",
     "pydantic>=2.14.4",
     "pypdf>=7.4.2",
     "python-dotenv>=1.2.5",
     "reportlab>=5.2.0",
+    "streamlit>=1.69.0",
 ]
 
 [project.scripts]
