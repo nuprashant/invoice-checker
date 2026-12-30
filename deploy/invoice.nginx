@@ -1,0 +1,69 @@
+# Installed at /etc/nginx/sites-available/invoice. See DEPLOY.md.
+
+# Set $connection_upgrade from the Upgrade header that the browser sent.
+map $http_upgrade $connection_upgrade {
+    # The browser asked for a websocket: pass that request on.
+    default upgrade;
+    # An ordinary request with no Upgrade header: close the connection to the app after it.
+    '' close;
+}
+
+# Plain HTTP: only sends people to HTTPS.
+server {
+    # Port 80 on IPv4, for any host name or IP address that no other site claims.
+    listen 80 default_server;
+    # The same on IPv6.
+    listen [::]:80 default_server;
+    # A placeholder that matches no real name. default_server does the matching.
+    server_name _;
+    # Permanently redirect to the same address on HTTPS. No password is asked for here.
+    return 301 https://$host$request_uri;
+}
+
+# HTTPS: asks for the password, then passes requests to the app.
+server {
+    # Port 443 with TLS on IPv4.
+    listen 443 ssl default_server;
+    # The same on IPv6.
+    listen [::]:443 ssl default_server;
+    # A placeholder, as above.
+    server_name _;
+
+    # The certificate shown to browsers.
+    ssl_certificate /etc/ssl/certs/invoice.crt;
+    # Its private key, readable only by root.
+    ssl_certificate_key /etc/ssl/private/invoice.key;
+    # Refuse the old, insecure TLS versions.
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Ask for a password. Set for the whole server, so it covers every path.
+    auth_basic "Invoice checker";
+    # The user names and password hashes to check against.
+    auth_basic_user_file /etc/nginx/.htpasswd;
+
+    # Every path, including Streamlit's websocket at /_stcore/stream.
+    location / {
+        # Forward to Streamlit, which listens on this machine only.
+        proxy_pass http://127.0.0.1:8501;
+        # Websockets need HTTP/1.1 to the app.
+        proxy_http_version 1.1;
+        # Pass on the browser's request to switch to a websocket.
+        proxy_set_header Upgrade $http_upgrade;
+        # Goes with Upgrade. The value comes from the map at the top.
+        proxy_set_header Connection $connection_upgrade;
+        # Keep the address the browser used. Streamlit refuses the websocket if it differs.
+        proxy_set_header Host $http_host;
+        # Tell the app the visitor's IP address.
+        proxy_set_header X-Real-IP $remote_addr;
+        # The same, added to the list of any earlier proxies.
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Tell the app that the visitor used HTTPS.
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Don't pass the password on to the app, which has no use for it.
+        proxy_set_header Authorization "";
+        # Allow an hour of silence from the app before closing (the default is 60 seconds).
+        proxy_read_timeout 1h;
+        # The same for sending to the app.
+        proxy_send_timeout 1h;
+    }
+}

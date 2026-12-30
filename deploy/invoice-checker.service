@@ -1,0 +1,37 @@
+# Installed at /etc/systemd/system/invoice-checker.service. See DEPLOY.md.
+# Comments sit above each line because systemd doesn't allow them at the end of one.
+
+# What this service is and what it starts after.
+[Unit]
+# The name shown by systemctl status and in the logs.
+Description=Invoice checker review page (Streamlit)
+# At boot, start once basic networking is set up. This doesn't wait for the internet.
+After=network.target
+
+# How to run the app.
+[Service]
+# The command below stays in the foreground, and it is the service.
+Type=simple
+# Run as this ordinary user, not as root.
+User=ubuntu
+# Start in the project folder, so app.py and Streamlit's settings are found there.
+WorkingDirectory=/home/ubuntu/invoice-checker
+# Listen on this machine only, so the page can't be reached without going through nginx.
+Environment=STREAMLIT_SERVER_ADDRESS=127.0.0.1
+# The port that nginx forwards to. It must match proxy_pass in invoice.nginx.
+Environment=STREAMLIT_SERVER_PORT=8501
+# Don't try to open a browser or ask for an email address at startup.
+Environment=STREAMLIT_SERVER_HEADLESS=true
+# Don't send usage statistics to Streamlit.
+Environment=STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+# Run the installed Streamlit directly. "uv run" could try to download packages first.
+ExecStart=/home/ubuntu/invoice-checker/.venv/bin/streamlit run app.py
+# Start again whenever the app stops, unless it was stopped with systemctl stop.
+Restart=always
+# Wait 3 seconds before each restart.
+RestartSec=3
+
+# What "systemctl enable" does.
+[Install]
+# Start on every normal boot.
+WantedBy=multi-user.target
