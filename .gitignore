@@ -12,3 +12,7 @@ wheels/
 .env
 *.log
 .claude/settings.local.json
+
+# Extracted invoice data
+extracted.json
+extracted.json.tmp

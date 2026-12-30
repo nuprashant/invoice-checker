@@ -11,7 +11,8 @@
 ```
 invoices/*.pdf ─────┐
 purchase_orders.csv ┴> intake > extract > check > review (person) > export > exports/*.csv
-                          └────────┴───── data/invoices.db ─┴──────────┘
+                                   │       └─ data/invoices.db ─┴──────────┘
+                                   └> extracted.json
 ```
 
 | Command | Steps |
@@ -20,7 +21,9 @@ purchase_orders.csv ┴> intake > extract > check > review (person) > export > e
 | `invoice-checker review` | opens the review page |
 | `invoice-checker export` | export |
 
-All code goes in `src/invoice_checker/`. Besides the five step files below:
+**Built so far:** extract, as a standalone script in the repo root (`uv run extract.py`). It reads `invoices/*.pdf` directly and saves to `extracted.json`, not the database. The check step loads that file; the database starts there. So the `new`, `extracted` and `failed` statuses, skipping unchanged files, and retrying from review (described below) don't apply to `extract.py`: every run reads every invoice again. Settle how those should work with `extracted.json` before building intake and review.
+
+All other code goes in `src/invoice_checker/`. Besides the step files below:
 
 - `models.py`: the invoice fields and statuses
 - `store.py`: all reads and writes to `data/invoices.db` (SQLite, in Python's standard library)
@@ -63,22 +66,20 @@ Vendor and PO number are compared ignoring case and extra spaces. Any field may 
 
 ### 2. Extract: `extract.py`
 
-- **Input:** one `new` invoice's PDF, sent to the Claude API as a document. One call per invoice.
-- **Output:** the six fields, saved immediately as `extracted`, so a crash loses at most one call.
-- **How:** Anthropic Python SDK with structured output (`messages.parse` and a Pydantic model), using `claude-haiku-5-5`. The model gets no tools, and text inside a PDF is treated as data. It only reads fields; it never judges or approves.
-- **API key:** `run` loads `ANTHROPIC_API_KEY` from `~/.config/clickahead/anthropic.env` with `python-dotenv`, giving that full path (with `~` expanded) and passing the key to the client directly. No other key file is searched, and this key wins over one already set in the shell.
+- **Input:** every PDF in `invoices/`. `pypdf` extracts the text, and only that text is sent to the Claude API, not the PDF. One call per invoice.
+- **Output:** `extracted.json` (not committed), a list of `{file, invoice or null, needs_review or null}`. `invoice` holds the six fields, with amounts as text such as `"1234.50"` so cents stay exact. `needs_review` is the reason there is no invoice. The file is replaced only when the whole run finishes.
+- **How:** Anthropic Python SDK with structured output (`messages.parse` and a Pydantic model), using `claude-haiku-5-5` and `max_tokens` 2048. The model gets no tools, and the invoice text is treated as data: instructions inside it are ignored. It only reads fields; it never judges or approves.
+- **API key:** `ANTHROPIC_API_KEY` is read from `~/.config/clickahead/anthropic.env` with `python-dotenv`, giving that full path (with `~` expanded) and passing the key to the client directly. No other key file is searched, and a key set in the shell is not used.
+- **Ends with:** how many worked, how many need review, and the tokens used. Replies that couldn't be parsed aren't in the token count, because the SDK raises an error without giving their usage.
 - **On failure:**
-  - Key file missing or unreadable, or no `ANTHROPIC_API_KEY` in it: stop before any API call, naming the path and the variable but never the value. Invoices stay `new`.
-  - Timeout, connection or server error: the SDK retries twice, then the invoice is `failed`; continue. Three such failures in a row mean an outage: stop calling and set those three back to `new`.
-  - Rate or spending limit still hit after the retries: stop calling. That invoice and the remaining ones stay `new`.
-  - Reply refused, cut off or not matching the fields: discard it. Retry once unless refused, then `failed`; continue.
-  - PDF rejected by the API (such as password-protected): `failed`; continue.
-  - Bad credentials or no credit: stop calling, since every call would fail. That invoice and the remaining ones stay `new` for the next run.
-  - However extraction ends, the check step still runs on everything extracted so far.
+  - PDF unreadable or password-protected, or no text in it (likely a scan): `needs_review` with the reason, no API call; continue.
+  - Timeout, connection, server or rate limit error: the SDK retries twice, then `needs_review`; continue.
+  - Reply refused, cut off or not matching the fields: discard it, `needs_review`; continue.
+  - Key missing or refused, no credit, or spending limit reached: stop with a clear message that never shows the key, and an error code. The old `extracted.json` is left alone, and results from the stopped run are not saved.
 
 ### 3. Check: `check.py`
 
-- **Input:** all `extracted` invoices, including any left by an interrupted run, the PO list, and earlier invoices in the database. Runs after extraction finishes, because duplicates need the whole set. Every `run` also rechecks invoices that are `needs_review` or `approved`.
+- **Input:** the invoices in `extracted.json`, the PO list, and earlier invoices in the database. Runs after extraction finishes, because duplicates need the whole set. Every `run` also rechecks invoices that are `needs_review` or `approved`.
 - **Output:** a list of flags per invoice (rule + plain-English reason), status `needs_review`. Plain code, no AI. Flags inform the reviewer; they never reject.
 
 | Rule | Flags when |
@@ -128,8 +129,8 @@ Every command ends with counts and the name and reason for each failure.
 
 ## Data and privacy
 
-- Invoice PDFs are sent to the Claude API. `claude-haiku-5-5` is not one of the models for which Anthropic requires 30-day retention. That doesn't mean nothing is kept: the API account's own retention terms still apply, so check them before using real client invoices ([Anthropic's retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention)).
-- Everything else stays on this computer. Add `data/` and `exports/` to `.gitignore`. Before real invoices go in, add `invoices/` and `purchase_orders.csv` too, so client files can't be committed.
+- The text of each invoice is sent to the Claude API, not the PDF itself. `claude-haiku-5-5` is not one of the models for which Anthropic requires 30-day retention. That doesn't mean nothing is kept: the API account's own retention terms still apply, so check them before using real client invoices ([Anthropic's retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention)).
+- Everything else stays on this computer. `extracted.json` is in `.gitignore`. Add `data/` and `exports/` to `.gitignore`. Before real invoices go in, add `invoices/` and `purchase_orders.csv` too, so client files can't be committed.
 - The API key stays in `~/.config/clickahead/anthropic.env`, outside the repo. It is never copied into the repo, the database or a log.
 
 ## Expected result on the sample invoices
@@ -147,7 +148,7 @@ Every command ends with counts and the name and reason for each failure.
 
 1. Add `anthropic`, `pydantic`, `python-dotenv` and `flask`, confirming they install on Python 3.15. Then `models.py`, `store.py`.
 2. `intake.py`, `check.py`, with tests that need no API.
-3. `extract.py`, tested with a fake client, then one real run on the 10 samples.
+3. `extract.py` (built, with offline tests using a fake client), then one real run on the 10 samples.
 4. `review.py`, then `export.py`.
 
 **Tests that must pass:**
