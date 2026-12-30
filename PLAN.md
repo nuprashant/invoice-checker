@@ -21,7 +21,7 @@ purchase_orders.csv ┴> intake > extract > check > review (person) > export > e
 | `invoice-checker review` | opens the review page |
 | `invoice-checker export` | export |
 
-**Built so far:** extract, as a standalone script in the repo root (`uv run extract.py`). It reads `invoices/*.pdf` directly and saves to `extracted.json`, not the database. The check step loads that file; the database starts there. So the `new`, `extracted` and `failed` statuses, skipping unchanged files, and retrying from review (described below) don't apply to `extract.py`: every run reads every invoice again. Settle how those should work with `extracted.json` before building intake and review.
+**Built so far:** extract and check, as standalone scripts in the repo root (`uv run extract.py`, then `uv run checks.py`). Extract reads `invoices/*.pdf` directly and saves to `extracted.json`, not the database. Check loads that file and prints the flags; it doesn't save them or use a database yet. So the `new`, `extracted` and `failed` statuses, skipping unchanged files, and retrying from review (described below) don't apply to `extract.py`: every run reads every invoice again. Settle how those should work with `extracted.json` before building intake and review.
 
 All other code goes in `src/invoice_checker/`. Besides the step files below:
 
@@ -60,7 +60,7 @@ Vendor and PO number are compared ignoring case and extra spaces. Any field may 
 - **On failure:**
   - PDF empty, unreadable, not really a PDF, or over 20 MB: that invoice is `failed`; continue.
   - PO file missing or its columns wrong: stop before any API call, because no invoice could be checked.
-  - One bad or repeated PO row: report it and continue. No amount is taken from it (for a repeated PO, from any of its rows), and invoices using that PO are flagged "could not check".
+  - One bad or repeated PO row: report it and continue. No amount is taken from it (for a repeated PO, no amount or vendor from any of its rows), and invoices using that PO are flagged "could not check".
   - PDF replaced under the same name: treated as a new invoice needing its own approval. The old record can no longer be exported.
   - Same PDF under two names: both are kept, and the duplicate rule flags them.
 
@@ -77,24 +77,25 @@ Vendor and PO number are compared ignoring case and extra spaces. Any field may 
   - Reply refused, cut off or not matching the fields: discard it, `needs_review`; continue.
   - Key missing or refused, no credit, or spending limit reached: stop with a clear message that never shows the key, and an error code. The old `extracted.json` is left alone, and results from the stopped run are not saved.
 
-### 3. Check: `check.py`
+### 3. Check: `checks.py`
 
+- **Built so far:** every rule below, on the invoices in `extracted.json` only. Still to come with the database: comparing with earlier invoices, saving flags and statuses, and rechecking or cancelling approvals.
 - **Input:** the invoices in `extracted.json`, the PO list, and earlier invoices in the database. Runs after extraction finishes, because duplicates need the whole set. Every `run` also rechecks invoices that are `needs_review` or `approved`.
-- **Output:** a list of flags per invoice (rule + plain-English reason), status `needs_review`. Plain code, no AI. Flags inform the reviewer; they never reject.
+- **Output:** a list of flags per invoice (text, `rule: plain-English reason`), status `needs_review`. Plain code, no AI. Flags inform the reviewer; they never reject.
 
 | Rule | Flags when |
 |---|---|
-| Missing field | any of the six is empty |
+| Missing field | any of the six is empty (a missing PO number is also flagged by PO exists) |
 | Date | not a valid date, or in the future |
 | Amounts | the total or a line amount isn't a plain number such as `1234.50`; an unclear one such as `1.234,50` is flagged, never guessed |
 | Line items | they don't add up to the total |
-| PO exists | the PO number isn't in the list |
+| PO exists | the PO number is empty or isn't in the list |
 | PO vendor | the vendor differs from the PO's vendor |
-| PO amount | the total differs from the PO amount by any cent |
+| PO amount | the total differs from the PO amount by any cent; `check_amount` can take a tolerance, a fraction of the PO amount such as 0.20, but the run uses 0 |
 | PO reused | another invoice uses the same PO |
 | Duplicate number | any other invoice has the same number, **whatever the vendor**; includes rejected and exported ones |
 
-- **On failure:** if a rule crashes or lacks the data it needs, it adds the flag "could not check". It never counts as a pass. Other rules and invoices continue.
+- **On failure:** if a rule crashes or lacks the data it needs, it adds the flag "could not check". It never counts as a pass. So an unknown PO also gives "could not check" for PO vendor and PO amount, and a missing invoice number gives it for the duplicate rule. An entry with no invoice gets its `needs_review` reason as its flag. Other rules and invoices continue.
 - **If flags change after approval** (say a duplicate arrives later), an unexported approval is cancelled and the invoice returns to `needs_review`. If already exported, it stays exported and the new invoice's flag names it.
 
 ### 4. Review: `review.py`
@@ -139,7 +140,7 @@ Every command ends with counts and the name and reason for each failure.
 
 | Invoice | Expected flag |
 |---|---|
-| 04 | PO-9999 isn't in the list |
+| 04 | PO-9999 isn't in the list, so PO vendor and PO amount say "could not check" |
 | 07 | total 891.25, PO-5007 is 775.00 |
 | 02 and 09 | both use INV-1002, from Northwind Parts and Globex Office |
 | 01, 03, 05, 06, 08, 10 | none |
@@ -147,7 +148,7 @@ Every command ends with counts and the name and reason for each failure.
 ## Build order
 
 1. Add `anthropic`, `pydantic`, `python-dotenv` and `flask`, confirming they install on Python 3.15. Then `models.py`, `store.py`.
-2. `intake.py`, `check.py`, with tests that need no API.
+2. `intake.py`; `checks.py` (built, with tests that need no API).
 3. `extract.py` (built, with offline tests using a fake client), then one real run on the 10 samples.
 4. `review.py`, then `export.py`.
 
